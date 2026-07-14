@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/taita2104/ical-merger/compare/v1.3.0...v1.4.0) (2026-07-14)
+
+
+### Features
+
+* choose per calendar how much of it is published ([50bb3ab](https://github.com/taita2104/ical-merger/commit/50bb3aba5cb69d32394be7be7f96aec0cbba3109))
+
 ## [1.3.0](https://github.com/dattito/ical-merger/compare/v1.2.1...v1.3.0) (2025-09-16)
 
 
