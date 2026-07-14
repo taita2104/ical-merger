@@ -4,6 +4,7 @@ use icalendar::{parser::read_calendar, Calendar, CalendarComponent, Component, E
 use uuid::Uuid;
 use chrono::{Local, NaiveDateTime, Weekday, Datelike};
 
+use crate::lib::config::{CalendarSource, Visibility};
 use crate::lib::error::{Error, Result};
 use crate::lib::timezone::shift_timezone;
 
@@ -51,20 +52,28 @@ async fn url_to_components(url: String) -> Result<Vec<CalendarComponent>> {
     Ok(text_to_calender(text)?.components)
 }
 
-pub async fn urls_to_merged_calendar(urls: Vec<String>, offsets: &[i64]) -> Result<Calendar> {
-    let calendar = urls
+/// If fewer offsets than calendars are configured, the last one applies to the remaining calendars.
+fn offset_at(offsets: &[i64], index: usize) -> Option<i64> {
+    let offset = offsets.get(index).or_else(|| offsets.last())?;
+
+    Some(*offset)
+}
+
+pub async fn sources_to_merged_calendar(
+    sources: Vec<CalendarSource>,
+    offsets: &[i64],
+) -> Result<Calendar> {
+    let calendar = sources
         .into_iter()
         .enumerate()
-        .map(|(index, url)| async move {
-            let components = url_to_components(url).await?;
+        .map(|(index, source)| async move {
+            let mut components = url_to_components(source.url).await?;
 
-            if offsets.is_empty() {
-                Ok(components)
-            } else if index >= offsets.len() {
-                Ok(shift_timezone(components, *offsets.last().unwrap()).components)
-            } else {
-                Ok(shift_timezone(components, *offsets.get(index).unwrap()).components)
+            if let Some(offset) = offset_at(offsets, index) {
+                components = shift_timezone(components, offset).components;
             }
+
+            Ok(apply_visibility(components, &source.visibility))
         })
         .collect::<FuturesOrdered<_>>()
         .collect::<Vec<_>>()
@@ -74,14 +83,6 @@ pub async fn urls_to_merged_calendar(urls: Vec<String>, offsets: &[i64]) -> Resu
         .into_iter()
         .flatten()
         .collect::<Calendar>();
-
-    // let calendar = join_all(calendars)
-    //     .await
-    //     .into_iter()
-    //     .collect::<Result<Vec<Vec<CalendarComponent>>>>()?
-    //     .into_iter()
-    //     .flatten()
-    //     .collect::<Calendar>();
 
     Ok(calendar)
 }
@@ -93,7 +94,70 @@ pub async fn calendars_to_merged_calendar(calendars: Vec<Calendar>) -> Calendar 
         .collect::<Calendar>()
 }
 
-pub fn hide_details(calendar: Calendar) -> Calendar {
+fn apply_visibility(
+    components: Vec<CalendarComponent>,
+    visibility: &Visibility,
+) -> Vec<CalendarComponent> {
+    match visibility {
+        Visibility::Full => components,
+        Visibility::Generic(summary) => components
+            .into_iter()
+            .map(|component| match component {
+                CalendarComponent::Event(event) => {
+                    CalendarComponent::Event(strip_details(&event, summary))
+                }
+                other => other,
+            })
+            .collect(),
+        Visibility::Blocker(summary) => merge_into_blockers(components, summary),
+    }
+}
+
+/// The properties that say *when* an event happens, as opposed to *what* it is. Everything
+/// else is dropped in [`Visibility::Generic`], so that no detail can leak through a property
+/// we did not think of (`ATTENDEE`, `X-GOOGLE-CONFERENCE`, ...).
+const SCHEDULING_PROPERTIES: [&str; 12] = [
+    "UID",
+    "DTSTART",
+    "DTEND",
+    "DTSTAMP",
+    "DURATION",
+    "RRULE",
+    "RDATE",
+    "EXDATE",
+    "RECURRENCE-ID",
+    "SEQUENCE",
+    "STATUS",
+    "TRANSP",
+];
+
+fn strip_details(event: &Event, summary: &str) -> Event {
+    let mut stripped = Event::new();
+
+    for (key, property) in event.properties() {
+        if SCHEDULING_PROPERTIES.contains(&key.as_str()) {
+            stripped.append_property(property.clone());
+        }
+    }
+
+    for (key, properties) in event.multi_properties() {
+        if SCHEDULING_PROPERTIES.contains(&key.as_str()) {
+            for property in properties {
+                stripped.append_multi_property(property.clone());
+            }
+        }
+    }
+
+    if event.get_uid().is_none() {
+        stripped.uid(&format!("generated-uid-{}", Uuid::new_v4()));
+    }
+
+    stripped.summary(summary);
+
+    stripped.done()
+}
+
+fn merge_into_blockers(components: Vec<CalendarComponent>, summary: &str) -> Vec<CalendarComponent> {
     let mut all_event_slots = Vec::new();
     let mut non_events = Vec::new();
 
@@ -102,7 +166,7 @@ pub fn hide_details(calendar: Calendar) -> Calendar {
     let window_end = window_start + chrono::Duration::days(14);
 
     // Process all events and expand recurring ones
-    for component in calendar.components {
+    for component in components {
         if let Some(event) = component.as_event() {
             // Only process events that have both start and end times
             if let (Some(start), Some(end)) = (event.get_start(), event.get_end()) {
@@ -148,13 +212,13 @@ pub fn hide_details(calendar: Calendar) -> Calendar {
         new_event.uid(&event_slot.uid);
         new_event.starts(DatePerhapsTime::DateTime(CalendarDateTime::Floating(event_slot.start)));
         new_event.ends(DatePerhapsTime::DateTime(CalendarDateTime::Floating(event_slot.end)));
-        new_event.summary("Blocked");
+        new_event.summary(summary);
         new_event.status(icalendar::EventStatus::Confirmed);
 
         calendar_components.push(CalendarComponent::Event(new_event.done()));
     }
 
-    calendar_components.into_iter().collect::<Calendar>()
+    calendar_components
 }
 
 fn extract_naive_datetime(date_time: &DatePerhapsTime) -> Option<NaiveDateTime> {
@@ -293,8 +357,12 @@ fn merge_overlapping_events(events: Vec<EventTimeSlot>) -> Vec<EventTimeSlot> {
     merged
 }
 
+/// How far back a recurring event may have started and still have occurrences in our window.
+/// Events of a `Blocker` calendar reach this function already expanded into concrete
+/// occurrences, so no detail of a past event can leak through this lookback.
+const RECURRING_EVENT_LOOKBACK_DAYS: i64 = 90;
+
 pub fn filter_future_days(calendar: Calendar, days_limit: u32) -> Calendar {
-    let hide_details_mode = std::env::var("HIDE_DETAILS").unwrap_or_default().to_lowercase() == "true";
     let today = Local::now().date_naive();
     let end_date = today + chrono::Duration::days(days_limit as i64);
 
@@ -322,15 +390,7 @@ pub fn filter_future_days(calendar: Calendar, days_limit: u32) -> Calendar {
                             // For recurring events, only include if:
                             // 1. They start within our future window, OR
                             // 2. They started recently enough to have current/future occurrences
-                            let max_past_days = if hide_details_mode {
-                                // In privacy mode, be more restrictive - only look back 1 day
-                                // to avoid "mysterious" events from distant past
-                                1
-                            } else {
-                                // Normal mode - look back 90 days for recurring events
-                                90
-                            };
-                            if event_date >= today - chrono::Duration::days(max_past_days) && event_date <= end_date {
+                            if event_date >= today - chrono::Duration::days(RECURRING_EVENT_LOOKBACK_DAYS) && event_date <= end_date {
                                 // Create a new event with truncated RRULE
                                 let mut new_event = Event::new();
 

@@ -13,6 +13,9 @@ pub enum Error {
     #[error("environment variables could not be validated: {0:#?}")]
     Envy(#[from] envy::Error),
 
+    #[error("invalid configuration: {0}")]
+    Config(String),
+
     #[error("cannot bind tcp port: {0}")]
     IO(#[from] std::io::Error),
 
