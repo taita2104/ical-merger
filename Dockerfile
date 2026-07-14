@@ -1,7 +1,7 @@
 # Multi-stage build for optimal size and security
 FROM rust:1.89 AS chef
 # RUN apk add --no-cache musl-dev
-RUN cargo install cargo-chef
+RUN cargo install cargo-chef --locked
 WORKDIR /app
 
 FROM chef AS planner
