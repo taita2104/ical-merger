@@ -32,3 +32,15 @@ URLS='https://work.example.com/a.ics|blocker,https://team.example.com/b.ics|gene
 ```
 
 A url without a suffix falls back to `HIDE_DETAILS`. Note that a calendar's events are only ever merged with the events of that same calendar, so two `blocker` calendars overlapping each other still produce two blocks.
+
+### Excluding events
+
+A url may also carry an `exclude:` option that drops the events whose summary contains any of the given words:
+
+```sh
+URLS='https://work.example.com/a.ics|blocker|exclude:NO;FERIE'
+```
+
+The words are separated by `;` (not `,`, which already separates the urls). The match is **case-sensitive** and on **whole words**, so `exclude:NO` drops `NO RICKY` and `RICKY NO` but keeps `biandronNO` and `no meeting`. The filtering happens before the visibility transformation, so it works together with `blocker` and `generic` too.
+
+The visibility and `exclude:` options can appear in any order after the url, e.g. `...|exclude:NO|generic:Work`.

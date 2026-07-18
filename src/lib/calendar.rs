@@ -73,6 +73,10 @@ pub async fn sources_to_merged_calendar(
                 components = shift_timezone(components, offset).components;
             }
 
+            // Filter before hiding the details: in `blocker` mode the summaries are gone
+            // (everything becomes "Blocked") by the time `apply_visibility` returns.
+            components = filter_excluded(components, source.exclude.as_ref());
+
             Ok(apply_visibility(components, &source.visibility))
         })
         .collect::<FuturesOrdered<_>>()
@@ -92,6 +96,25 @@ pub async fn calendars_to_merged_calendar(calendars: Vec<Calendar>) -> Calendar 
         .into_iter()
         .flat_map(|c| c.components)
         .collect::<Calendar>()
+}
+
+/// Drops the events whose summary matches `exclude`. Components that are not events, and events
+/// without a summary, are always kept.
+fn filter_excluded(
+    components: Vec<CalendarComponent>,
+    exclude: Option<&regex::Regex>,
+) -> Vec<CalendarComponent> {
+    let Some(exclude) = exclude else {
+        return components;
+    };
+
+    components
+        .into_iter()
+        .filter(|component| match component.as_event().and_then(|event| event.get_summary()) {
+            Some(summary) => !exclude.is_match(summary),
+            None => true,
+        })
+        .collect()
 }
 
 fn apply_visibility(
