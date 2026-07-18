@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/taita2104/ical-merger/compare/v1.4.0...v1.5.0) (2026-07-18)
+
+
+### Features
+
+* exclude events whose summary matches given words ([7f9c83e](https://github.com/taita2104/ical-merger/commit/7f9c83e61a8b8bbdc800c658060f8b11fd3436e6))
+
 ## [1.4.0](https://github.com/taita2104/ical-merger/compare/v1.3.0...v1.4.0) (2026-07-14)
 
 
